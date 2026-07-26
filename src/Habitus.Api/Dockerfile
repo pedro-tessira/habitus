@@ -20,6 +20,12 @@ RUN dotnet build "Habitus.Api.csproj" -c Release -o /app/build
 FROM build AS publish
 RUN dotnet publish "Habitus.Api.csproj" -c Release -o /app/publish /p:UseAppHost=false
 
+FROM build AS migrations
+RUN dotnet tool install --global dotnet-ef --version 10.0.4
+ENV PATH="${PATH}:/root/.dotnet/tools"
+WORKDIR "/src/Habitus.Api"
+ENTRYPOINT ["dotnet", "ef", "database", "update", "--project", "../Habitus.Infrastructure/Habitus.Infrastructure.csproj", "--startup-project", "Habitus.Api.csproj"]
+
 FROM base AS final
 WORKDIR /app
 COPY --from=publish /app/publish .

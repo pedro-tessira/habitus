@@ -66,6 +66,34 @@ export interface TwoFactorSecurityResponse {
   linkedProviders: LinkedAuthProviderDto[];
 }
 
+export interface SsoProviderSettingsDto {
+  id: string;
+  provider: 'google' | 'microsoft';
+  isEnabled: boolean;
+  clientId?: string;
+  hasClientSecret: boolean;
+  allowedDomains?: string;
+  redirectUri: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpdateSsoProviderSettingsRequest {
+  isEnabled: boolean;
+  clientId?: string;
+  clientSecret?: string;
+  allowedDomains?: string;
+}
+
+export interface SsoProviderAvailabilityDto {
+  provider: 'google' | 'microsoft';
+  isEnabled: boolean;
+}
+
+export interface StartSsoConnectivityTestResponse {
+  authorizationUrl: string;
+}
+
 export interface RegisterRequest {
   name: string;
   email: string;

@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { User, Mail, Phone, Lock, Save, Building2, Home, Shield, FileText, Download, Trash2, Upload, TrendingUp, Moon, Sun, Link2, RefreshCcw, ShieldCheck } from 'lucide-react';
+import { User, Mail, Phone, Lock, Save, Building2, Home, Shield, FileText, Download, Trash2, Upload, TrendingUp, Moon, Sun, RefreshCcw, ShieldCheck } from 'lucide-react';
 import QRCode from 'qrcode';
 import { authApi, usersApi, condominiumsApi, unitsApi, documentsApi } from '../api/services';
 import { useAuth } from '../contexts/AuthContext';
@@ -263,20 +263,6 @@ export default function ProfilePage() {
       setError('Não foi possível regenerar os códigos de recuperação.');
     } finally {
       setProcessingSecurity(false);
-    }
-  };
-
-  const handleStartProviderLink = (provider: 'google' | 'microsoft') => {
-    window.location.href = `/api/platform/auth/external/${provider}/link`;
-  };
-
-  const handleUnlinkProvider = async (provider: 'google' | 'microsoft') => {
-    try {
-      await authApi.unlinkProvider(provider);
-      setSuccess('Conta externa removida com sucesso.');
-      loadSecurityOverview();
-    } catch {
-      setError('Não foi possível remover a conta externa.');
     }
   };
 
@@ -897,51 +883,6 @@ export default function ProfilePage() {
                 )}
               </div>
             )}
-          </div>
-
-          <div className="bg-white rounded-xl border border-gray-100 p-6">
-            <div className="flex items-center gap-3 mb-6">
-              <div className="flex items-center justify-center w-12 h-12 rounded-full bg-blue-100 text-blue-700">
-                <Link2 className="w-6 h-6" />
-              </div>
-              <div>
-                <h2 className="text-lg font-semibold text-gray-900">Contas Associadas</h2>
-                <p className="text-sm text-gray-500">Associe Google ou Microsoft para iniciar sessão sem introduzir a palavra-passe.</p>
-              </div>
-            </div>
-
-            <div className="space-y-3">
-              {(['Google', 'Microsoft'] as const).map((provider) => {
-                const linkedProvider = securityData?.linkedProviders.find((item) => item.provider === provider);
-                const providerKey = provider.toLowerCase() as 'google' | 'microsoft';
-
-                return (
-                  <div key={provider} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 px-4 py-3">
-                    <div>
-                      <p className="font-medium text-gray-900">{provider}</p>
-                      <p className="text-sm text-gray-500">
-                        {linkedProvider ? `Associada a ${linkedProvider.providerEmail}` : 'Não associada'}
-                      </p>
-                    </div>
-                    {linkedProvider ? (
-                      <button
-                        onClick={() => handleUnlinkProvider(providerKey)}
-                        className="px-4 py-2 border border-red-200 text-red-700 rounded-lg hover:bg-red-50 transition-colors"
-                      >
-                        Desassociar
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() => handleStartProviderLink(providerKey)}
-                        className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-                      >
-                        Associar {provider}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
           </div>
 
           <div className="bg-white rounded-xl border border-gray-100 p-6">

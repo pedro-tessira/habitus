@@ -1727,6 +1727,44 @@ namespace Habitus.Infrastructure.Migrations
                     b.ToTable("SharedSpaces");
                 });
 
+            modelBuilder.Entity("Habitus.Domain.Entities.SsoSettings", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AllowedDomains")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<string>("ClientId")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("ClientSecretEncrypted")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<bool>("IsEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("ProviderType")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProviderType")
+                        .IsUnique();
+
+                    b.ToTable("SsoSettings");
+                });
+
             modelBuilder.Entity("Habitus.Domain.Entities.SubscriptionPlan", b =>
                 {
                     b.Property<Guid>("Id")

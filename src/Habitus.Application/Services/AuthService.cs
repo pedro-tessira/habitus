@@ -358,6 +358,42 @@ public class AuthService
         return await CreateAuthenticatedResponseAsync(user);
     }
 
+    public async Task<AuthResponse?> LoginWithSsoProviderAsync(string providerEmail, string? ipAddress = null, string? userAgent = null)
+    {
+        var user = await FindUserByEmailAsync(providerEmail);
+        if (user == null || !user.IsActive)
+        {
+            return null;
+        }
+
+        var storedEmail = GetUserEmail(user);
+        if (!string.Equals(
+            EmailHashHelper.Normalize(storedEmail),
+            EmailHashHelper.Normalize(providerEmail),
+            StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        if (!await IsCondominiumActiveForUserAsync(user))
+        {
+            throw new InactiveCondominiumAccessException();
+        }
+
+        user.LastLoginAt = DateTime.UtcNow;
+        user.FailedLoginCount = 0;
+        user.LockoutUntil = null;
+        _userRepository.Update(user);
+        await _userRepository.SaveChangesAsync();
+
+        if (user.TwoFactorEnabled)
+        {
+            return await CreateTwoFactorChallengeResponseAsync(user, ipAddress, userAgent);
+        }
+
+        return await CreateAuthenticatedResponseAsync(user);
+    }
+
     public async Task<bool> LinkExternalProviderAsync(Guid userId, ExternalAuthProvider provider, string providerUserId, string providerEmail)
     {
         var user = await _userRepository.GetByIdAsync(userId);

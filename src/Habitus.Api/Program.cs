@@ -2,9 +2,11 @@ using System.Text;
 using FluentValidation;
 using FluentValidation.AspNetCore;
 using Habitus.Api.Middleware;
+using Habitus.Api.Options;
+using Habitus.Api.Services;
 using Habitus.Infrastructure;
-using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 using AspNetCoreRateLimit;
@@ -48,7 +50,7 @@ builder.Services.AddSwaggerGen(c =>
 var jwtSettings = builder.Configuration.GetSection("JwtSettings");
 var secretKey = jwtSettings["SecretKey"]!;
 
-var authenticationBuilder = builder.Services.AddAuthentication(options =>
+builder.Services.AddAuthentication(options =>
     {
         options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
         options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
@@ -65,41 +67,33 @@ var authenticationBuilder = builder.Services.AddAuthentication(options =>
             ValidAudience = jwtSettings["Audience"],
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey))
         };
-    })
-    .AddCookie("External", options =>
-    {
-        options.Cookie.Name = "habitus.external";
-        options.ExpireTimeSpan = TimeSpan.FromMinutes(15);
-        options.SlidingExpiration = false;
     });
 
-var googleClientId = builder.Configuration["Authentication:Google:ClientId"];
-var googleClientSecret = builder.Configuration["Authentication:Google:ClientSecret"];
-if (!string.IsNullOrWhiteSpace(googleClientId) && !string.IsNullOrWhiteSpace(googleClientSecret))
-{
-    authenticationBuilder.AddGoogle("Google", options =>
-    {
-        options.SignInScheme = "External";
-        options.ClientId = googleClientId;
-        options.ClientSecret = googleClientSecret;
-        options.CallbackPath = "/api/platform/auth/external/google/callback";
-    });
-}
+var isDevelopment = builder.Environment.IsDevelopment();
+builder.Services.AddOptions<SsoOptions>()
+    .Bind(builder.Configuration.GetSection(SsoOptions.SectionName))
+    .Validate(options =>
+        Uri.TryCreate(options.PublicBaseUrl, UriKind.Absolute, out var uri) &&
+        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps),
+        "Sso:PublicBaseUrl must be an absolute HTTP or HTTPS URL.")
+    .Validate(options =>
+        isDevelopment || Uri.TryCreate(options.PublicBaseUrl, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps,
+        "Sso:PublicBaseUrl must use HTTPS outside Development.")
+    .Validate(options => options.StateLifetimeMinutes is >= 1 and <= 30,
+        "Sso:StateLifetimeMinutes must be between 1 and 30.")
+    .ValidateOnStart();
 
-var microsoftClientId = builder.Configuration["Authentication:Microsoft:ClientId"];
-var microsoftClientSecret = builder.Configuration["Authentication:Microsoft:ClientSecret"];
-if (!string.IsNullOrWhiteSpace(microsoftClientId) && !string.IsNullOrWhiteSpace(microsoftClientSecret))
+var dataProtection = builder.Services.AddDataProtection().SetApplicationName("Habitus");
+var dataProtectionKeysPath = builder.Configuration["DataProtection:KeysPath"];
+if (!string.IsNullOrWhiteSpace(dataProtectionKeysPath))
 {
-    authenticationBuilder.AddMicrosoftAccount("Microsoft", options =>
-    {
-        options.SignInScheme = "External";
-        options.ClientId = microsoftClientId;
-        options.ClientSecret = microsoftClientSecret;
-        options.CallbackPath = "/api/platform/auth/external/microsoft/callback";
-    });
+    dataProtection.PersistKeysToFileSystem(new DirectoryInfo(dataProtectionKeysPath));
 }
 
 builder.Services.AddAuthorization();
+builder.Services.AddHttpClient("SsoOAuth");
+builder.Services.AddSingleton<IMicrosoftOpenIdConfigurationProvider, MicrosoftOpenIdConfigurationProvider>();
+builder.Services.AddScoped<ISsoOAuthService, SsoOAuthService>();
 builder.Services.AddHealthChecks();
 builder.Services.AddInfrastructure(builder.Configuration, builder.Environment.IsDevelopment());
 

@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using FluentAssertions;
 using Habitus.Application.DTOs.Auth;
+using Habitus.Application.Helpers;
 using Habitus.Application.Interfaces;
 using Habitus.Application.Services;
 using Habitus.Domain.Entities;
@@ -242,6 +243,148 @@ public class AuthServiceTests
     }
 
     [Fact]
+    public async Task LoginWithSsoProviderAsync_WhenUserExists_ShouldAuthenticateWithoutCreatingProviderLink()
+    {
+        var user = BuildUser();
+        user.Email = string.Empty;
+        user.EmailEncrypted = "enc:test@example.com";
+        user.EmailHash = EmailHashHelper.GenerateEmailHash("test@example.com");
+        user.FailedLoginCount = 4;
+        user.LockoutUntil = DateTime.UtcNow.AddMinutes(5);
+
+        _userRepositoryMock
+            .Setup(r => r.FirstOrDefaultAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync((Expression<Func<User, bool>> predicate) => new[] { user }.FirstOrDefault(predicate.Compile()));
+
+        var result = await _service.LoginWithSsoProviderAsync("TEST@example.com", "127.0.0.1", "unit-test");
+
+        result.Should().NotBeNull();
+        result!.RequiresTwoFactor.Should().BeFalse();
+        result.Token.Should().NotBeNullOrWhiteSpace();
+        result.Email.Should().Be("test@example.com");
+        user.LastLoginAt.Should().NotBeNull();
+        user.FailedLoginCount.Should().Be(0);
+        user.LockoutUntil.Should().BeNull();
+
+        _userRepositoryMock.Verify(r => r.Update(user), Times.Once);
+        _userRepositoryMock.Verify(r => r.AddAsync(It.IsAny<User>()), Times.Never);
+        _userRepositoryMock.Verify(r => r.SaveChangesAsync(), Times.Once);
+        _userAuthProviderRepositoryMock.Verify(r => r.AddAsync(It.IsAny<UserAuthProvider>()), Times.Never);
+        _userAuthProviderRepositoryMock.Verify(r => r.Update(It.IsAny<UserAuthProvider>()), Times.Never);
+        _userAuthProviderRepositoryMock.Verify(r => r.SaveChangesAsync(), Times.Never);
+    }
+
+    [Fact]
+    public async Task LoginWithSsoProviderAsync_WhenUserDoesNotExist_ShouldReturnNullWithoutCreatingRecords()
+    {
+        _userRepositoryMock
+            .Setup(r => r.FirstOrDefaultAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync((User?)null);
+
+        var result = await _service.LoginWithSsoProviderAsync("unknown@example.com");
+
+        result.Should().BeNull();
+        _userRepositoryMock.Verify(r => r.AddAsync(It.IsAny<User>()), Times.Never);
+        _userRepositoryMock.Verify(r => r.Update(It.IsAny<User>()), Times.Never);
+        _userRepositoryMock.Verify(r => r.SaveChangesAsync(), Times.Never);
+        _userAuthProviderRepositoryMock.Verify(r => r.AddAsync(It.IsAny<UserAuthProvider>()), Times.Never);
+        _userAuthProviderRepositoryMock.Verify(r => r.Update(It.IsAny<UserAuthProvider>()), Times.Never);
+        _userAuthProviderRepositoryMock.Verify(r => r.SaveChangesAsync(), Times.Never);
+    }
+
+    [Fact]
+    public async Task LoginWithSsoProviderAsync_WhenUserIsInactive_ShouldReturnNullWithoutWriting()
+    {
+        var user = BuildUser();
+        user.IsActive = false;
+        user.EmailHash = EmailHashHelper.GenerateEmailHash(user.Email);
+        SetupSsoUserLookup(user);
+
+        var result = await _service.LoginWithSsoProviderAsync("test@example.com");
+
+        result.Should().BeNull();
+        _userRepositoryMock.Verify(r => r.AddAsync(It.IsAny<User>()), Times.Never);
+        _userRepositoryMock.Verify(r => r.Update(It.IsAny<User>()), Times.Never);
+        _userRepositoryMock.Verify(r => r.SaveChangesAsync(), Times.Never);
+        VerifyNoProviderLinkWrites();
+    }
+
+    [Fact]
+    public async Task LoginWithSsoProviderAsync_WhenStoredEmailDoesNotMatch_ShouldReturnNullWithoutWriting()
+    {
+        var user = BuildUser();
+        user.Email = string.Empty;
+        user.EmailEncrypted = "enc:different@example.com";
+        user.EmailHash = EmailHashHelper.GenerateEmailHash("test@example.com");
+        SetupSsoUserLookup(user);
+
+        var result = await _service.LoginWithSsoProviderAsync("test@example.com");
+
+        result.Should().BeNull();
+        _userRepositoryMock.Verify(r => r.Update(It.IsAny<User>()), Times.Never);
+        _userRepositoryMock.Verify(r => r.SaveChangesAsync(), Times.Never);
+        VerifyNoProviderLinkWrites();
+    }
+
+    [Fact]
+    public async Task LoginWithSsoProviderAsync_WithTwoFactorEnabled_ShouldCreateChallengeWithoutIssuingToken()
+    {
+        var user = BuildUser();
+        user.TwoFactorEnabled = true;
+        user.EmailHash = EmailHashHelper.GenerateEmailHash(user.Email);
+        SetupSsoUserLookup(user);
+        _authChallengeRepositoryMock
+            .Setup(r => r.FindAsync(It.IsAny<Expression<Func<AuthChallenge, bool>>>()))
+            .ReturnsAsync([]);
+        _userCondominiumRepositoryMock
+            .Setup(r => r.FindAsync(It.IsAny<Expression<Func<UserCondominium, bool>>>()))
+            .ReturnsAsync([]);
+
+        var result = await _service.LoginWithSsoProviderAsync(
+            "test@example.com",
+            "127.0.0.1",
+            "unit-test");
+
+        result.Should().NotBeNull();
+        result!.RequiresTwoFactor.Should().BeTrue();
+        result.Token.Should().BeEmpty();
+        result.ChallengeId.Should().NotBeNullOrWhiteSpace();
+        _authChallengeRepositoryMock.Verify(
+            r => r.AddAsync(It.Is<AuthChallenge>(challenge =>
+                challenge.UserId == user.Id &&
+                challenge.IpAddress == "127.0.0.1" &&
+                challenge.UserAgent == "unit-test")),
+            Times.Once);
+        _userRepositoryMock.Verify(r => r.AddAsync(It.IsAny<User>()), Times.Never);
+        VerifyNoProviderLinkWrites();
+    }
+
+    [Fact]
+    public async Task LoginWithSsoProviderAsync_WithInactiveCondominium_ShouldRejectBeforeWriting()
+    {
+        var user = BuildUser();
+        user.Role = UserRole.Admin;
+        user.CondominiumId = Guid.NewGuid();
+        user.EmailHash = EmailHashHelper.GenerateEmailHash(user.Email);
+        SetupSsoUserLookup(user);
+        _condominiumRepositoryMock
+            .Setup(r => r.GetByIdAsync(user.CondominiumId.Value))
+            .ReturnsAsync(new Condominium
+            {
+                Id = user.CondominiumId.Value,
+                Name = "Inactive condominium",
+                IsActive = false,
+            });
+
+        var action = () => _service.LoginWithSsoProviderAsync("test@example.com");
+
+        await action.Should().ThrowAsync<InactiveCondominiumAccessException>();
+        _userRepositoryMock.Verify(r => r.Update(It.IsAny<User>()), Times.Never);
+        _userRepositoryMock.Verify(r => r.SaveChangesAsync(), Times.Never);
+        VerifyNoProviderLinkWrites();
+    }
+
+    [Fact]
     public async Task GetTwoFactorSecurityAsync_ShouldReturnOrderedProvidersAndRemainingCodes()
     {
         var user = BuildUser();
@@ -369,6 +512,25 @@ public class AuthServiceTests
 
         await action.Should().ThrowAsync<InvalidOperationException>()
             .WithMessage("*Manager accounts is not allowed*");
+    }
+
+    private void SetupSsoUserLookup(User user)
+    {
+        _userRepositoryMock
+            .Setup(r => r.FirstOrDefaultAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync((Expression<Func<User, bool>> predicate) =>
+                new[] { user }.FirstOrDefault(predicate.Compile()));
+    }
+
+    private void VerifyNoProviderLinkWrites()
+    {
+        _userAuthProviderRepositoryMock.Verify(
+            r => r.AddAsync(It.IsAny<UserAuthProvider>()),
+            Times.Never);
+        _userAuthProviderRepositoryMock.Verify(
+            r => r.Update(It.IsAny<UserAuthProvider>()),
+            Times.Never);
+        _userAuthProviderRepositoryMock.Verify(r => r.SaveChangesAsync(), Times.Never);
     }
 
     private static IConfiguration BuildConfiguration()

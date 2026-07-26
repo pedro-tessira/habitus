@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { 
-  Warehouse, Truck, Home, FileText, CreditCard, Mail, Save, KeyRound, RefreshCw, Server, AlertCircle
+  Warehouse, Truck, Home, FileText, CreditCard, Mail, Save, KeyRound, RefreshCw, Server, AlertCircle, Shield
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { marked } from 'marked';
@@ -9,7 +9,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import ModalPopup from '../components/ModalPopup';
 import RichTextEditor, { type RichTextTokenDefinition } from '../components/RichTextEditor';
-import { paymentSettingsApi, communicationSettingsApi, platformBillingSettingsApi, condominiumsApi, systemEmailSettingsApi, receiptTemplateSettingsApi, uploadSettingsApi } from '../api/services';
+import { paymentSettingsApi, communicationSettingsApi, platformBillingSettingsApi, condominiumsApi, systemEmailSettingsApi, receiptTemplateSettingsApi, uploadSettingsApi, ssoSettingsApi } from '../api/services';
 import type {
   CommunicationSettingsDto,
   UpdateCommunicationSettingsRequest,
@@ -19,6 +19,8 @@ import type {
   UpdatePlatformUploadSettingsRequest,
   SystemEmailSettingsDto,
   UpdateSystemEmailSettingsRequest,
+  SsoProviderSettingsDto,
+  UpdateSsoProviderSettingsRequest,
 } from '../types';
 import { formatUploadSizeLabel, invalidatePlatformUploadSizeCache } from '../utils/uploadLimits';
 import SharedSpacesPage from './SharedSpacesPage';
@@ -36,7 +38,7 @@ const templateToEditorHtml = (value: string) => {
   return isHtmlTemplate(trimmed) ? trimmed : (marked.parse(trimmed) as string);
 };
 
-type TabKey = 'general' | 'spaces' | 'suppliers' | 'units' | 'receipts' | 'payments' | 'communication' | 'platform-billing' | 'platform-upload' | 'system-email';
+type TabKey = 'general' | 'spaces' | 'suppliers' | 'units' | 'receipts' | 'payments' | 'communication' | 'platform-billing' | 'platform-upload' | 'platform-sso' | 'system-email';
 
 interface Tab {
   key: TabKey;
@@ -57,6 +59,7 @@ const adminTabs: Tab[] = [
 const managerTabs: Tab[] = [
   { key: 'platform-billing', label: 'Gateway de Pagamento', icon: KeyRound },
   { key: 'platform-upload', label: 'Limites de Upload', icon: FileText },
+  { key: 'platform-sso', label: 'SSO', icon: Shield },
   { key: 'system-email', label: 'Email de Sistema', icon: Server },
 ];
 
@@ -121,6 +124,7 @@ export default function CondominiumSettingsPage() {
           {activeTab === 'communication' && <CommunicationChannelsContent />}
           {activeTab === 'platform-billing' && <PlatformBillingContent />}
           {activeTab === 'platform-upload' && <PlatformUploadContent />}
+          {activeTab === 'platform-sso' && <PlatformSsoContent />}
           {activeTab === 'system-email' && <SystemEmailContent />}
         </div>
       </div>
@@ -648,6 +652,342 @@ function PlatformUploadContent() {
             {saving ? 'A guardar...' : 'Guardar Limite'}
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+function PlatformSsoContent() {
+  const { success: toastSuccess, error: toastError } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const emptyProvider = (provider: 'google' | 'microsoft'): SsoProviderSettingsDto => ({
+    id: '',
+    provider,
+    isEnabled: false,
+    clientId: '',
+    hasClientSecret: false,
+    allowedDomains: '',
+    redirectUri: '',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  const [settings, setSettings] = useState<Record<'google' | 'microsoft', SsoProviderSettingsDto>>({
+    google: emptyProvider('google'),
+    microsoft: emptyProvider('microsoft'),
+  });
+  const [forms, setForms] = useState<Record<'google' | 'microsoft', UpdateSsoProviderSettingsRequest>>({
+    google: { isEnabled: false, clientId: '', clientSecret: '', allowedDomains: '' },
+    microsoft: { isEnabled: false, clientId: '', clientSecret: '', allowedDomains: '' },
+  });
+  const [loading, setLoading] = useState(true);
+  const [savingProvider, setSavingProvider] = useState<'google' | 'microsoft' | null>(null);
+  const [testingProvider, setTestingProvider] = useState<'google' | 'microsoft' | null>(null);
+
+  useEffect(() => {
+    const loadSettings = async () => {
+      setLoading(true);
+      try {
+        const response = await ssoSettingsApi.get();
+        const nextSettings = {
+          google: emptyProvider('google'),
+          microsoft: emptyProvider('microsoft'),
+        };
+
+        response.data.forEach((item) => {
+          nextSettings[item.provider] = item;
+        });
+
+        setSettings(nextSettings);
+        setForms({
+          google: {
+            isEnabled: nextSettings.google.isEnabled,
+            clientId: nextSettings.google.clientId || '',
+            clientSecret: '',
+            allowedDomains: nextSettings.google.allowedDomains || '',
+          },
+          microsoft: {
+            isEnabled: nextSettings.microsoft.isEnabled,
+            clientId: nextSettings.microsoft.clientId || '',
+            clientSecret: '',
+            allowedDomains: nextSettings.microsoft.allowedDomains || '',
+          },
+        });
+      } catch (error) {
+        console.error('Error loading SSO settings:', error);
+        toastError('Erro ao carregar configurações de SSO.');
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    loadSettings();
+  }, [toastError]);
+
+  const updateForm = (
+    provider: 'google' | 'microsoft',
+    patch: Partial<UpdateSsoProviderSettingsRequest>,
+  ) => {
+    setForms((prev) => ({
+      ...prev,
+      [provider]: {
+        ...prev[provider],
+        ...patch,
+      },
+    }));
+  };
+
+  const handleSave = async (provider: 'google' | 'microsoft') => {
+    setSavingProvider(provider);
+    try {
+      const response = await ssoSettingsApi.update(provider, forms[provider]);
+      setSettings((prev) => ({ ...prev, [provider]: response.data }));
+      setForms((prev) => ({
+        ...prev,
+        [provider]: {
+          isEnabled: response.data.isEnabled,
+          clientId: response.data.clientId || '',
+          clientSecret: '',
+          allowedDomains: response.data.allowedDomains || '',
+        },
+      }));
+      toastSuccess('Configurações de SSO guardadas com sucesso!');
+    } catch (error: unknown) {
+      console.error('Error saving SSO settings:', error);
+      const apiMessage =
+        typeof error === 'object' &&
+        error !== null &&
+        'response' in error &&
+        (error as { response?: { data?: { message?: string } } }).response?.data?.message;
+
+      toastError(apiMessage || 'Erro ao guardar configurações de SSO.');
+    } finally {
+      setSavingProvider(null);
+    }
+  };
+
+  const hasUnsavedChanges = (provider: 'google' | 'microsoft') => {
+    const form = forms[provider];
+    const currentSettings = settings[provider];
+
+    return form.isEnabled !== currentSettings.isEnabled ||
+      (form.clientId || '') !== (currentSettings.clientId || '') ||
+      (form.allowedDomains || '') !== (currentSettings.allowedDomains || '') ||
+      Boolean(form.clientSecret);
+  };
+
+  const canTest = (provider: 'google' | 'microsoft') => {
+    const currentSettings = settings[provider];
+    return currentSettings.isEnabled &&
+      Boolean(currentSettings.clientId) &&
+      currentSettings.hasClientSecret &&
+      !hasUnsavedChanges(provider);
+  };
+
+  const handleStartTest = async (provider: 'google' | 'microsoft') => {
+    if (hasUnsavedChanges(provider)) {
+      toastError('Guarde as alterações antes de testar a ligação SSO.');
+      return;
+    }
+
+    setTestingProvider(provider);
+    try {
+      const response = await ssoSettingsApi.startTest(provider);
+      window.location.href = response.data.authorizationUrl;
+    } catch (error: unknown) {
+      console.error('Error starting SSO connectivity test:', error);
+      const apiMessage =
+        typeof error === 'object' &&
+        error !== null &&
+        'response' in error &&
+        (error as { response?: { data?: { message?: string } } }).response?.data?.message;
+
+      toastError(apiMessage || 'Não foi possível iniciar o teste SSO.');
+      setTestingProvider(null);
+    }
+  };
+
+  const providerLabels = {
+    google: 'Google',
+    microsoft: 'Microsoft',
+  } as const;
+
+  const providerMarks = {
+    google: 'G',
+    microsoft: 'M',
+  } as const;
+
+  const testProvider = searchParams.get('provider') as 'google' | 'microsoft' | null;
+  const testResult = searchParams.get('ssoTest');
+  const testEmail = searchParams.get('email');
+  const validTestProvider = testProvider === 'google' || testProvider === 'microsoft' ? testProvider : null;
+  const testMessages: Record<string, string> = {
+    success: testEmail
+      ? `Ligação ${validTestProvider ? providerLabels[validTestProvider] : 'SSO'} validada com ${testEmail}.`
+      : 'Ligação SSO validada com sucesso.',
+    provider_error: 'O fornecedor cancelou ou rejeitou o teste.',
+    provider_disabled: 'O fornecedor SSO não está ativo.',
+    missing_credentials: 'As credenciais SSO estão incompletas.',
+    unsupported_provider: 'Fornecedor SSO inválido.',
+    invalid_callback: 'Callback de teste SSO inválido.',
+    invalid_state: 'Estado de teste SSO inválido ou expirado.',
+    token_exchange_failed: 'Falha ao trocar o código OAuth por token.',
+    userinfo_failed: 'Falha ao obter informação do utilizador no fornecedor.',
+    invalid_identity_token: 'O fornecedor devolveu uma identidade que não foi possível validar.',
+    missing_email: 'O fornecedor não devolveu um email válido.',
+    email_not_verified: 'O fornecedor não confirmou o email.',
+    email_not_trusted: 'O email devolvido pelo fornecedor não é uma identidade aceite.',
+    domain_denied: 'O domínio do email não está permitido.',
+    connectivity_failed: 'Falha ao testar a ligação SSO.',
+  };
+
+  const clearTestResult = () => {
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('ssoTest');
+    nextParams.delete('provider');
+    nextParams.delete('email');
+    setSearchParams(nextParams);
+  };
+
+  if (loading) {
+    return (
+      <div className="text-center py-8 text-gray-500">
+        <RefreshCw className="w-4 h-4 animate-spin inline mr-2" />A carregar...
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h3 className="text-lg font-semibold text-gray-900 mb-1">SSO</h3>
+        <p className="text-sm text-gray-500">Configure o login global da plataforma com Google e Microsoft</p>
+      </div>
+
+      {testResult && (
+        <div className={`rounded-lg border px-4 py-3 text-sm flex items-start justify-between gap-3 ${
+          testResult === 'success'
+            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+            : 'border-red-200 bg-red-50 text-red-700'
+        }`}>
+          <span>{testMessages[testResult] || 'Não foi possível concluir o teste SSO.'}</span>
+          <button type="button" onClick={clearTestResult} className="text-xs font-medium underline">
+            Limpar
+          </button>
+        </div>
+      )}
+
+      <div className="space-y-5 max-w-3xl">
+        {(['google', 'microsoft'] as const).map((provider) => {
+          const form = forms[provider];
+          const currentSettings = settings[provider];
+
+          return (
+            <div key={provider} className="border border-gray-200 rounded-lg overflow-hidden">
+              <div className="p-4 bg-white">
+                <div className="flex items-start justify-between">
+                  <div>
+                    <div className="flex items-center gap-2 mb-1">
+                      {currentSettings.isEnabled && (
+                        <span className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-200 bg-white text-sm font-semibold text-gray-700">
+                          {providerMarks[provider]}
+                        </span>
+                      )}
+                      <p className="font-medium text-gray-900">{providerLabels[provider]}</p>
+                      {currentSettings.isEnabled && (
+                        <span className="px-2 py-0.5 text-xs font-medium bg-green-100 text-green-700 rounded-full">Ativo</span>
+                      )}
+                    </div>
+                    <p className="text-sm text-gray-500">Permite login SSO de utilizadores existentes com email correspondente.</p>
+                  </div>
+                  <label className="relative inline-flex items-center cursor-pointer ml-4">
+                    <input
+                      type="checkbox"
+                      checked={form.isEnabled}
+                      onChange={(e) => updateForm(provider, { isEnabled: e.target.checked })}
+                      className="sr-only peer"
+                    />
+                    <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-indigo-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
+                  </label>
+                </div>
+              </div>
+
+              <div className="px-4 pb-4 bg-gray-50 border-t border-gray-200 space-y-3">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Redirect URI</label>
+                  <input
+                    type="text"
+                    value={currentSettings.redirectUri}
+                    readOnly
+                    className="w-full px-3 py-2 border border-gray-200 bg-white text-gray-600 rounded-lg text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Client ID</label>
+                  <input
+                    type="text"
+                    value={form.clientId || ''}
+                    onChange={(e) => updateForm(provider, { clientId: e.target.value })}
+                    placeholder={provider === 'google' ? 'Google OAuth client ID' : 'Microsoft application client ID'}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Client Secret</label>
+                  <input
+                    type="password"
+                    value={form.clientSecret || ''}
+                    onChange={(e) => updateForm(provider, { clientSecret: e.target.value })}
+                    placeholder={currentSettings.hasClientSecret ? 'Já configurado. Preencha para substituir.' : 'Client secret'}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Domínios Permitidos</label>
+                  <input
+                    type="text"
+                    value={form.allowedDomains || ''}
+                    onChange={(e) => updateForm(provider, { allowedDomains: e.target.value })}
+                    placeholder="empresa.pt, exemplo.com"
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <p className="text-xs text-gray-500 mt-1">Opcional. Deixe vazio para permitir qualquer domínio desde que o email exista no Habitus.</p>
+                </div>
+
+                <div className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm">
+                  <p className="text-gray-500">Client Secret</p>
+                  <p className="font-medium text-gray-900">{currentSettings.hasClientSecret ? 'Configurado' : 'Em falta'}</p>
+                </div>
+
+                {hasUnsavedChanges(provider) && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    Guarde as alterações antes de testar a ligação.
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-3 pt-2">
+                  <button
+                    onClick={() => handleSave(provider)}
+                    disabled={savingProvider === provider}
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-400 disabled:cursor-not-allowed text-white rounded-lg text-sm font-medium transition-colors"
+                  >
+                    <Save className="w-4 h-4 inline mr-2" />
+                    {savingProvider === provider ? 'A guardar...' : `Guardar ${providerLabels[provider]}`}
+                  </button>
+                  <button
+                    onClick={() => handleStartTest(provider)}
+                    disabled={!canTest(provider) || testingProvider === provider}
+                    className="px-4 py-2 border border-gray-300 text-gray-700 hover:bg-white disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed rounded-lg text-sm font-medium transition-colors"
+                  >
+                    {testingProvider === provider ? 'A iniciar teste...' : 'Testar ligação'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

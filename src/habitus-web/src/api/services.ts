@@ -86,6 +86,10 @@ import type {
   InitiateInvoicePaymentResponse,
   SystemEmailSettingsDto,
   UpdateSystemEmailSettingsRequest,
+  SsoProviderSettingsDto,
+  UpdateSsoProviderSettingsRequest,
+  SsoProviderAvailabilityDto,
+  StartSsoConnectivityTestResponse,
   CsvImportResult,
 } from '../types';
 
@@ -103,7 +107,7 @@ export const authApi = {
   disableTwoFactor: (data: DisableTwoFactorRequest) => api.post('/platform/auth/2fa/disable', data),
   regenerateRecoveryCodes: (data: RegenerateRecoveryCodesRequest) =>
     api.post<RecoveryCodesResponse>('/platform/auth/2fa/recovery-codes/regenerate', data),
-  unlinkProvider: (provider: 'google' | 'microsoft') => api.delete(`/platform/auth/providers/${provider}`),
+  getSsoProviders: () => api.get<SsoProviderAvailabilityDto[]>('/platform/auth/sso/providers'),
 };
 
 // New users API
@@ -578,6 +582,14 @@ export const systemEmailSettingsApi = {
   update: (data: UpdateSystemEmailSettingsRequest) =>
     api.put<SystemEmailSettingsDto>('/platform/systememailsettings', data),
   test: () => api.post<{ message: string }>('/platform/systememailsettings/test', {}),
+};
+
+export const ssoSettingsApi = {
+  get: () => api.get<SsoProviderSettingsDto[]>('/platform/sso-settings'),
+  update: (provider: 'google' | 'microsoft', data: UpdateSsoProviderSettingsRequest) =>
+    api.put<SsoProviderSettingsDto>(`/platform/sso-settings/${provider}`, data),
+  startTest: (provider: 'google' | 'microsoft') =>
+    api.post<StartSsoConnectivityTestResponse>(`/platform/sso-settings/${provider}/test/start`, {}),
 };
 
 export const uploadSettingsApi = {

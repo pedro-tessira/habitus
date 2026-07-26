@@ -26,14 +26,34 @@ services:
     environment:
       - ASPNETCORE_ENVIRONMENT=Development
       - ConnectionStrings__DefaultConnection=Host=postgres;Database=habitus;Username=habitus;Password=habitus
+      - Frontend__BaseUrl=http://localhost:3000
+      - Sso__PublicBaseUrl=http://localhost:3000
+      - DataProtection__KeysPath=/app/data-protection-keys
       - JwtSettings__SecretKey=habitus-super-secret-key-for-development-only
       - JwtSettings__Issuer=habitus
       - JwtSettings__Audience=habitus-users
       - JwtSettings__ExpiryMinutes=60
       - AllowedOrigins=http://localhost:3000
+    volumes:
+      - api_data_protection_keys:/app/data-protection-keys
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  migrate:
+    build:
+      context: ./src
+      dockerfile: Habitus.Api/Dockerfile
+      target: migrations
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ConnectionStrings__DefaultConnection=Host=postgres;Database=habitus;Username=habitus;Password=habitus
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
 
   web:
     build:
@@ -59,3 +79,4 @@ services:
 volumes:
   postgres_data:
   pgadmin_data:
+  api_data_protection_keys:

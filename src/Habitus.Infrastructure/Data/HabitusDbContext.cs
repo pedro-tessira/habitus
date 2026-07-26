@@ -14,6 +14,7 @@ public class HabitusDbContext : DbContext
     public DbSet<UserAuthProvider> UserAuthProviders => Set<UserAuthProvider>();
     public DbSet<UserRecoveryCode> UserRecoveryCodes => Set<UserRecoveryCode>();
     public DbSet<AuthChallenge> AuthChallenges => Set<AuthChallenge>();
+    public DbSet<SsoSettings> SsoSettings => Set<SsoSettings>();
     
     // Existing entities (updated to use Condominium)
     public DbSet<Unit> Units => Set<Unit>();
@@ -122,6 +123,15 @@ public class HabitusDbContext : DbContext
                 .WithMany(u => u.AuthChallenges)
                 .HasForeignKey(c => c.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SsoSettings>(entity =>
+        {
+            entity.HasKey(s => s.Id);
+            entity.Property(s => s.ClientId).HasMaxLength(512);
+            entity.Property(s => s.ClientSecretEncrypted).HasMaxLength(2048);
+            entity.Property(s => s.AllowedDomains).HasMaxLength(1024);
+            entity.HasIndex(s => s.ProviderType).IsUnique();
         });
 
         // Configure Condominium entity

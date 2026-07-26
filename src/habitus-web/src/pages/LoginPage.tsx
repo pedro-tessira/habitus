@@ -13,10 +13,19 @@ export default function LoginPage() {
   const [challengeId, setChallengeId] = useState('');
   const [twoFactorCode, setTwoFactorCode] = useState('');
   const [useRecoveryCode, setUseRecoveryCode] = useState(false);
+  const [ssoProviders, setSsoProviders] = useState<Array<'google' | 'microsoft'>>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const { login } = useAuth();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    authApi.getSsoProviders()
+      .then((response) => {
+        setSsoProviders(response.data.filter((provider) => provider.isEnabled).map((provider) => provider.provider));
+      })
+      .catch(() => setSsoProviders([]));
+  }, []);
 
   useEffect(() => {
     const socialError = searchParams.get('error');
@@ -39,6 +48,8 @@ export default function LoginPage() {
         external_auth_failed: 'External authentication failed. Please try again.',
         external_login_denied: 'This account is not allowed to sign in with the selected provider.',
         external_identity_incomplete: 'The external provider did not return a valid email address.',
+        sso_provider_disabled: 'The selected sign-in provider is not enabled.',
+        sso_domain_denied: 'This email domain is not allowed to sign in with the selected provider.',
         unsupported_provider: 'The selected provider is not supported.',
       }[socialError] ?? 'Unable to complete sign-in.';
 
@@ -91,7 +102,7 @@ export default function LoginPage() {
   };
 
   const startSocialLogin = (provider: 'google' | 'microsoft') => {
-    window.location.href = `/api/platform/auth/external/${provider}/start`;
+    window.location.href = `/api/platform/auth/sso/${provider}/start`;
   };
 
   const resetTwoFactorState = () => {
@@ -180,6 +191,7 @@ export default function LoginPage() {
                 </button>
               </form>
 
+              {ssoProviders.length > 0 && (
               <div className="mt-6">
                 <div className="flex items-center gap-3 text-xs uppercase tracking-wide text-gray-400 mb-4">
                   <div className="h-px flex-1 bg-gray-200" />
@@ -188,22 +200,27 @@ export default function LoginPage() {
                 </div>
 
                 <div className="grid grid-cols-1 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => startSocialLogin('google')}
-                    className="w-full py-2.5 px-4 border border-gray-300 hover:border-gray-400 text-gray-800 font-medium rounded-lg transition-colors text-sm"
-                  >
-                    Continue with Google
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => startSocialLogin('microsoft')}
-                    className="w-full py-2.5 px-4 border border-gray-300 hover:border-gray-400 text-gray-800 font-medium rounded-lg transition-colors text-sm"
-                  >
-                    Continue with Microsoft
-                  </button>
+                  {ssoProviders.includes('google') && (
+                    <button
+                      type="button"
+                      onClick={() => startSocialLogin('google')}
+                      className="w-full py-2.5 px-4 border border-gray-300 hover:border-gray-400 text-gray-800 font-medium rounded-lg transition-colors text-sm"
+                    >
+                      Continue with Google
+                    </button>
+                  )}
+                  {ssoProviders.includes('microsoft') && (
+                    <button
+                      type="button"
+                      onClick={() => startSocialLogin('microsoft')}
+                      className="w-full py-2.5 px-4 border border-gray-300 hover:border-gray-400 text-gray-800 font-medium rounded-lg transition-colors text-sm"
+                    >
+                      Continue with Microsoft
+                    </button>
+                  )}
                 </div>
               </div>
+              )}
 
               <p className="text-center text-sm text-gray-500 mt-6">
                 Não tem conta?{' '}

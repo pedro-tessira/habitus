@@ -1,7 +1,6 @@
 using Habitus.Application.DTOs.Auth;
 using Habitus.Application.Services;
-using Habitus.Domain.Entities;
-using Microsoft.AspNetCore.Authentication;
+using Habitus.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Claims;
@@ -13,8 +12,15 @@ namespace Habitus.Api.Controllers;
 public class AuthController : ControllerBase
 {
     private readonly AuthService _authService;
+    private readonly ISsoOAuthService _ssoOAuthService;
 
-    public AuthController(AuthService authService) => _authService = authService;
+    public AuthController(
+        AuthService authService,
+        ISsoOAuthService ssoOAuthService)
+    {
+        _authService = authService;
+        _ssoOAuthService = ssoOAuthService;
+    }
 
     [HttpPost("register")]
     public async Task<IActionResult> Register([FromBody] RegisterRequest request)
@@ -155,107 +161,57 @@ public class AuthController : ControllerBase
         return Ok(result);
     }
 
-    [HttpGet("external/{provider}/start")]
-    public IActionResult StartExternalLogin(string provider)
+    [HttpGet("sso/providers")]
+    public async Task<IActionResult> GetAvailableSsoProviders()
     {
-        if (!TryGetExternalProvider(provider, out var normalizedProvider))
-        {
-            return BadRequest("Unsupported external provider.");
-        }
-
-        var callbackUrl = Url.ActionLink(nameof(ExternalLoginCallback), values: new { provider = normalizedProvider.ToLowerInvariant() });
-        if (string.IsNullOrWhiteSpace(callbackUrl))
-        {
-            return BadRequest("Unable to build callback URL.");
-        }
-
-        var properties = new AuthenticationProperties
-        {
-            RedirectUri = callbackUrl,
-        };
-        properties.Items["flow"] = "login";
-
-        return Challenge(properties, normalizedProvider);
+        return Ok(await _ssoOAuthService.GetAvailableProvidersAsync(HttpContext.RequestAborted));
     }
 
-    [HttpGet("external/{provider}/link")]
-    [Authorize]
-    public IActionResult StartExternalLink(string provider)
+    [HttpGet("sso/{provider}/start")]
+    public async Task<IActionResult> StartSsoLogin(string provider)
     {
-        if (!TryGetCurrentUserId(out var userId))
+        var result = await _ssoOAuthService.StartAsync(
+            provider,
+            SsoFlow.Login,
+            cancellationToken: HttpContext.RequestAborted);
+
+        if (result.Succeeded)
         {
-            return Unauthorized();
+            return Redirect(result.AuthorizationUrl!);
         }
 
-        if (!TryGetExternalProvider(provider, out var normalizedProvider))
-        {
-            return BadRequest("Unsupported external provider.");
-        }
-
-        var callbackUrl = Url.ActionLink(nameof(ExternalLoginCallback), values: new { provider = normalizedProvider.ToLowerInvariant() });
-        if (string.IsNullOrWhiteSpace(callbackUrl))
-        {
-            return BadRequest("Unable to build callback URL.");
-        }
-
-        var properties = new AuthenticationProperties
-        {
-            RedirectUri = callbackUrl,
-        };
-        properties.Items["flow"] = "link";
-        properties.Items["userId"] = userId.ToString();
-
-        return Challenge(properties, normalizedProvider);
+        return result.ErrorCode == SsoErrorCodes.UnsupportedProvider
+            ? BadRequest("Unsupported SSO provider.")
+            : Redirect(BuildFrontendErrorRedirect(MapLoginError(result.ErrorCode)));
     }
 
-    [HttpGet("external/{provider}/callback")]
-    public async Task<IActionResult> ExternalLoginCallback(string provider)
+    [HttpGet("sso/{provider}/callback")]
+    public async Task<IActionResult> SsoLoginCallback(string provider, [FromQuery] string? code, [FromQuery] string? state, [FromQuery] string? error)
     {
-        if (!TryGetExternalProvider(provider, out var normalizedProvider, out var externalProvider))
+        var callback = await _ssoOAuthService.CompleteAsync(
+            provider,
+            code,
+            state,
+            error,
+            HttpContext.RequestAborted);
+
+        if (callback.Flow == SsoFlow.Test)
         {
-            return Redirect(BuildFrontendErrorRedirect("unsupported_provider"));
+            return Redirect(BuildFrontendSsoTestRedirect(
+                callback.Provider,
+                callback.ErrorCode ?? "success",
+                callback.Email));
         }
 
-        var authResult = await HttpContext.AuthenticateAsync("External");
-        if (!authResult.Succeeded || authResult.Principal == null)
+        if (!string.IsNullOrWhiteSpace(callback.ErrorCode) || string.IsNullOrWhiteSpace(callback.Email))
         {
-            return Redirect(BuildFrontendErrorRedirect("external_auth_failed"));
-        }
-
-        var providerUserId = authResult.Principal.FindFirstValue(ClaimTypes.NameIdentifier)
-            ?? authResult.Principal.FindFirstValue("sub")
-            ?? string.Empty;
-        var providerEmail = authResult.Principal.FindFirstValue(ClaimTypes.Email) ?? string.Empty;
-
-        await HttpContext.SignOutAsync("External");
-
-        if (string.IsNullOrWhiteSpace(providerUserId) || string.IsNullOrWhiteSpace(providerEmail))
-        {
-            return Redirect(BuildFrontendErrorRedirect("external_identity_incomplete"));
-        }
-
-        var flow = authResult.Properties?.Items.TryGetValue("flow", out var storedFlow) == true
-            ? storedFlow
-            : "login";
-
-        if (string.Equals(flow, "link", StringComparison.OrdinalIgnoreCase))
-        {
-            var userIdRaw = authResult.Properties?.Items.TryGetValue("userId", out var storedUserId) == true
-                ? storedUserId
-                : null;
-            if (!Guid.TryParse(userIdRaw, out var userId))
-            {
-                return Redirect(BuildFrontendProfileRedirect("link_failed"));
-            }
-
-            var linked = await _authService.LinkExternalProviderAsync(userId, externalProvider, providerUserId, providerEmail);
-            return Redirect(BuildFrontendProfileRedirect(linked ? $"linked_{normalizedProvider.ToLowerInvariant()}" : "link_failed"));
+            return Redirect(BuildFrontendErrorRedirect(MapLoginError(callback.ErrorCode)));
         }
 
         AuthResponse? result;
         try
         {
-            result = await _authService.LoginWithExternalProviderAsync(externalProvider, providerUserId, providerEmail, GetIpAddress(), GetUserAgent());
+            result = await _authService.LoginWithSsoProviderAsync(callback.Email, GetIpAddress(), GetUserAgent());
         }
         catch (InactiveCondominiumAccessException)
         {
@@ -270,23 +226,30 @@ public class AuthController : ControllerBase
         return Redirect(BuildFrontendAuthCallbackRedirect(result));
     }
 
-    [HttpDelete("providers/{provider}")]
-    [Authorize]
-    public async Task<IActionResult> UnlinkExternalProvider(string provider)
+    [HttpGet("external/{provider}/start")]
+    public IActionResult StartExternalLogin(string provider)
     {
-        if (!TryGetCurrentUserId(out var userId))
-        {
-            return Unauthorized();
-        }
-
-        if (!TryGetExternalProvider(provider, out _, out var externalProvider))
+        if (!_ssoOAuthService.TryGetProvider(provider, out var providerType))
         {
             return BadRequest("Unsupported external provider.");
         }
 
-        var result = await _authService.UnlinkExternalProviderAsync(userId, externalProvider);
-        if (!result) return NotFound();
-        return NoContent();
+        return RedirectToAction(nameof(StartSsoLogin), new { provider = _ssoOAuthService.GetProviderKey(providerType) });
+    }
+
+    [HttpGet("external/{provider}/link")]
+    [Authorize]
+    public IActionResult StartExternalLink(string provider)
+    {
+        return BadRequest("Linked external accounts are not supported.");
+    }
+
+    [HttpDelete("providers/{provider}")]
+    [Authorize]
+    public async Task<IActionResult> UnlinkExternalProvider(string provider)
+    {
+        await Task.CompletedTask;
+        return BadRequest("Linked external accounts are not supported.");
     }
 
     private bool TryGetCurrentUserId(out Guid userId)
@@ -306,37 +269,16 @@ public class AuthController : ControllerBase
         return Request.Headers.UserAgent.ToString();
     }
 
-    private bool TryGetExternalProvider(string provider, out string normalizedProvider)
+    private static string MapLoginError(string? errorCode) => errorCode switch
     {
-        normalizedProvider = string.Empty;
-        if (provider.Equals("google", StringComparison.OrdinalIgnoreCase))
-        {
-            normalizedProvider = "Google";
-            return true;
-        }
-
-        if (provider.Equals("microsoft", StringComparison.OrdinalIgnoreCase))
-        {
-            normalizedProvider = "Microsoft";
-            return true;
-        }
-
-        return false;
-    }
-
-    private bool TryGetExternalProvider(string provider, out string normalizedProvider, out ExternalAuthProvider externalProvider)
-    {
-        externalProvider = ExternalAuthProvider.Google;
-        if (!TryGetExternalProvider(provider, out normalizedProvider))
-        {
-            return false;
-        }
-
-        externalProvider = normalizedProvider == "Google"
-            ? ExternalAuthProvider.Google
-            : ExternalAuthProvider.Microsoft;
-        return true;
-    }
+        SsoErrorCodes.UnsupportedProvider => "unsupported_provider",
+        SsoErrorCodes.ProviderDisabled => "sso_provider_disabled",
+        SsoErrorCodes.DomainDenied => "sso_domain_denied",
+        SsoErrorCodes.MissingEmail or
+        SsoErrorCodes.EmailNotVerified or
+        SsoErrorCodes.EmailNotTrusted => "external_identity_incomplete",
+        _ => "external_auth_failed",
+    };
 
     private string BuildFrontendAuthCallbackRedirect(AuthResponse result)
     {
@@ -382,14 +324,26 @@ public class AuthController : ControllerBase
         return $"{GetFrontendBaseUrl()}/login?error={Uri.EscapeDataString(errorCode)}";
     }
 
-    private string BuildFrontendProfileRedirect(string status)
-    {
-        return $"{GetFrontendBaseUrl()}/profile?securityStatus={Uri.EscapeDataString(status)}";
-    }
-
     private string BuildFrontendInactiveCondominiumRedirect()
     {
         return $"{GetFrontendBaseUrl()}/condominium-inactive";
+    }
+
+    private string BuildFrontendSsoTestRedirect(string provider, string result, string? email = null)
+    {
+        var queryParams = new List<string>
+        {
+            "tab=platform-sso",
+            $"ssoTest={Uri.EscapeDataString(result)}",
+            $"provider={Uri.EscapeDataString(provider)}",
+        };
+
+        if (!string.IsNullOrWhiteSpace(email))
+        {
+            queryParams.Add($"email={Uri.EscapeDataString(email)}");
+        }
+
+        return $"{GetFrontendBaseUrl()}/settings?{string.Join("&", queryParams)}";
     }
 
     private string GetFrontendBaseUrl()
@@ -397,4 +351,5 @@ public class AuthController : ControllerBase
         return HttpContext.RequestServices.GetRequiredService<IConfiguration>()["Frontend:BaseUrl"]?.TrimEnd('/')
             ?? "http://localhost:5173";
     }
+
 }
